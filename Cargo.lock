@@ -2590,6 +2590,7 @@ dependencies = [
  "apollo_batcher_types",
  "apollo_cairo_utils",
  "apollo_config_manager_types",
+ "apollo_infra",
  "apollo_metrics",
  "apollo_protobuf",
  "apollo_staking_config",

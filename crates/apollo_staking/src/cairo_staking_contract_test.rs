@@ -1,6 +1,10 @@
 use std::sync::{Arc, Mutex};
 
+use apollo_batcher_types::batcher_types::CallContractOutput;
+use apollo_batcher_types::communication::{BatcherClientError, MockBatcherClient};
+use apollo_batcher_types::errors::BatcherError;
 use blockifier::context::{BlockContext, ChainInfo};
+use blockifier::execution::entry_point::call_view_entry_point;
 use blockifier::state::cached_state::CachedState;
 use blockifier::state::state_api::StateReader;
 use blockifier::test_utils::dict_state_reader::DictStateReader;
@@ -15,23 +19,18 @@ use blockifier_test_utils::cairo_versions::{CairoVersion, RunnableCairo1};
 use blockifier_test_utils::calldata::create_calldata;
 use blockifier_test_utils::contracts::FeatureContract;
 use rstest::{fixture, rstest};
-use starknet_api::block::{BlockInfo, BlockNumber};
-use starknet_api::core::{ContractAddress, PatriciaKey};
+use starknet_api::block::BlockNumber;
+use starknet_api::core::ContractAddress;
 use starknet_api::invoke_tx_args;
 use starknet_api::staking::StakingWeight;
+use starknet_api::transaction::fields::Calldata;
 use starknet_types_core::felt::Felt;
 
-use crate::cairo_staking_contract::{
-    CairoStakingContract,
-    ExtendedStateReader,
-    StateReaderFactory,
-};
+use crate::cairo_staking_contract::CairoStakingContract;
 use crate::committee_provider::Staker;
 use crate::contract_types::ContractStaker;
 use crate::staking_contract::StakingContract;
 use crate::staking_manager::Epoch;
-
-type State = CachedState<DictStateReader>;
 
 const STAKING_CONTRACT: FeatureContract =
     FeatureContract::MockStakingContract(RunnableCairo1::Casm);
@@ -39,17 +38,17 @@ const ACCOUNT_CONTRACT: FeatureContract =
     FeatureContract::AccountWithoutValidations(CairoVersion::Cairo1(RunnableCairo1::Casm));
 
 const STAKER_1: ContractStaker = ContractStaker {
-    contract_address: ContractAddress(PatriciaKey::from_hex_unchecked("0x1")),
+    contract_address: ContractAddress(starknet_api::core::PatriciaKey::from_hex_unchecked("0x1")),
     staking_power: StakingWeight(1000),
     public_key: Some(Felt::ONE),
 };
 const STAKER_2: ContractStaker = ContractStaker {
-    contract_address: ContractAddress(PatriciaKey::from_hex_unchecked("0x2")),
+    contract_address: ContractAddress(starknet_api::core::PatriciaKey::from_hex_unchecked("0x2")),
     staking_power: StakingWeight(2000),
     public_key: Some(Felt::TWO),
 };
 const STAKER_3: ContractStaker = ContractStaker {
-    contract_address: ContractAddress(PatriciaKey::from_hex_unchecked("0x3")),
+    contract_address: ContractAddress(starknet_api::core::PatriciaKey::from_hex_unchecked("0x3")),
     staking_power: StakingWeight(3000),
     public_key: None,
 };
@@ -57,41 +56,46 @@ const STAKER_3: ContractStaker = ContractStaker {
 const EPOCH_1: Epoch = Epoch { epoch_id: 1, start_block: BlockNumber(1), epoch_length: 100 };
 const EPOCH_2: Epoch = Epoch { epoch_id: 2, start_block: BlockNumber(101), epoch_length: 100 };
 
-#[derive(Clone)]
-struct TestStateReaderFactory {
-    base_state: Arc<Mutex<State>>,
-}
-
-impl StateReaderFactory for TestStateReaderFactory {
-    fn create(&self) -> Box<dyn ExtendedStateReader> {
-        Box::new(self.base_state.lock().unwrap().clone())
-    }
-}
-
-impl ExtendedStateReader for State {
-    fn get_block_info(
-        &self,
-    ) -> Result<BlockInfo, crate::cairo_staking_contract::ExtendedStateReaderError> {
-        Ok(BlockInfo::create_for_testing())
-    }
-}
+type State = CachedState<DictStateReader>;
 
 #[fixture]
 fn state() -> Arc<Mutex<State>> {
-    // Prepare the storage with a mock staking contract, and a dummy account as a staker.
     let state = test_state(
         &ChainInfo::create_for_testing(),
         BALANCE,
         &[(STAKING_CONTRACT, 1), (ACCOUNT_CONTRACT, 1)],
     );
-
     Arc::new(Mutex::new(state))
 }
+
+/// Creates a `CairoStakingContract` backed by a `MockBatcherClient`.
+/// `call_contract` calls are handled by executing the entry point directly against `state`.
 fn create_contract(state: Arc<Mutex<State>>) -> CairoStakingContract {
-    let chain_info = ChainInfo::create_for_testing();
     let contract_address = STAKING_CONTRACT.get_instance_address(0);
-    let factory = TestStateReaderFactory { base_state: state.clone() };
-    CairoStakingContract::new(chain_info, contract_address, Arc::new(factory))
+    let block_context = Arc::new(BlockContext::create_for_testing());
+
+    let mut mock = MockBatcherClient::new();
+    let state_for_mock = state.clone();
+    let bc_for_mock = block_context.clone();
+    mock.expect_call_contract().returning(move |input| {
+        let state_snapshot = state_for_mock.lock().unwrap().clone();
+        let bc = bc_for_mock.clone();
+        call_view_entry_point(
+            state_snapshot,
+            bc,
+            input.contract_address,
+            &input.entry_point,
+            Calldata::from(input.calldata),
+        )
+        .map(|call_info| CallContractOutput { retdata: call_info.execution.retdata.0 })
+        .map_err(|err| {
+            BatcherClientError::BatcherError(BatcherError::ContractCallFailed {
+                reason: err.to_string(),
+            })
+        })
+    });
+
+    CairoStakingContract::new(contract_address, Arc::new(mock))
 }
 
 fn execute_call(state: &mut State, function_name: &str, calldata: &[Felt]) {
@@ -110,7 +114,6 @@ fn execute_call(state: &mut State, function_name: &str, calldata: &[Felt]) {
 fn set_stakers(state: &mut State, stakers: &[ContractStaker]) {
     let mut raw_felts: Vec<Felt> = stakers.iter().flat_map(<Vec<Felt>>::from).collect();
     raw_felts.insert(0, Felt::from(stakers.len()));
-
     execute_call(state, "set_stakers", &raw_felts);
 }
 

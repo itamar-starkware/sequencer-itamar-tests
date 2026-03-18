@@ -30,6 +30,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 apollo_batcher_types = { workspace = true, features = ["testing"] }
+apollo_infra.workspace = true
 apollo_config_manager_types = { workspace = true, features = ["testing"] }
 apollo_state_sync_types = { workspace = true, features = ["testing"] }
 assert_matches.workspace = true

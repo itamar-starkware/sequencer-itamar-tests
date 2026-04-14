@@ -497,7 +497,7 @@ pub async fn run_snap_sync(args: SnapSyncArgs) {
         .into_inner();
 
     // Write the commitment offset so the committer knows where to resume.
-    let next_offset = block_target.unchecked_next();
+    let next_offset = block_target.next().expect("block_target is not the last block number");
     final_state
         .committer_db
         .write_only_metadata(HashMap::from([(

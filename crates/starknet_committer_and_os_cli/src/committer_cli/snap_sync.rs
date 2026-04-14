@@ -497,7 +497,7 @@ pub async fn run_snap_sync(args: SnapSyncArgs) {
         .into_inner();
 
     // Write the commitment offset so the committer knows where to resume.
-    let next_offset = block_target.next().expect("block_target is not the last block number");
+    let next_offset = block_target.next().expect("block_target is too high");
     final_state
         .committer_db
         .write_only_metadata(HashMap::from([(
@@ -507,7 +507,8 @@ pub async fn run_snap_sync(args: SnapSyncArgs) {
         .await;
 
     info!(
-        "Snap sync complete. Contracts tree root: {}, Classes tree root: {}",
+        "Snap sync complete. Next offset: {}, contracts tree root: {}, classes tree root: {}",
+        next_offset.0,
         final_state.state_roots.contracts_trie_root_hash.0.to_hex_string(),
         final_state.state_roots.classes_trie_root_hash.0.to_hex_string(),
     );

@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use blockifier::blockifier_versioned_constants::VersionedConstants;
 use blockifier::bouncer::BouncerConfig;
 use blockifier::context::{BlockContext, ChainInfo, FeeTokenAddresses};
-use blockifier::state::cached_state::{CachedState, StateMaps};
+use blockifier::state::cached_state::{CachedState, CommitmentStateDiff, StateMaps};
 use blockifier::state::state_api::{StateReader, UpdatableState};
 use blockifier::state::stateful_compression_test_utils::decompress;
 use blockifier::test_utils::dict_state_reader::DictStateReader;
@@ -17,12 +17,20 @@ use cairo_vm::types::builtin_name::BuiltinName;
 use expect_test::{expect, Expect};
 use itertools::Itertools;
 use starknet_api::abi::abi_utils::{get_fee_token_var_address, selector_from_name};
-use starknet_api::block::{BlockHash, BlockInfo, BlockNumber, PreviousBlockNumber};
+use starknet_api::block::{
+    BlockHash,
+    BlockInfo,
+    BlockNumber,
+    BlockTimestamp,
+    GasPrices,
+    PreviousBlockNumber,
+};
 use starknet_api::block_hash::block_hash_calculator::{
     calculate_block_hash,
     BlockHeaderCommitments,
     PartialBlockHashComponents,
 };
+use starknet_api::block_hash::state_diff_hash::calculate_state_diff_hash;
 use starknet_api::contract_class::compiled_class_hash::{HashVersion, HashableCompiledClass};
 use starknet_api::contract_class::ContractClass;
 use starknet_api::core::{
@@ -45,7 +53,7 @@ use starknet_api::executable_transaction::{
 };
 use starknet_api::hash::StateRoots;
 use starknet_api::invoke_tx_args;
-use starknet_api::state::{SierraContractClass, StorageKey};
+use starknet_api::state::{SierraContractClass, StorageKey, ThinStateDiff};
 use starknet_api::test_utils::invoke::{invoke_tx, InvokeTxArgs};
 use starknet_api::test_utils::{NonceManager, CHAIN_ID_FOR_TESTS, TEST_SEQUENCER_ADDRESS};
 use starknet_api::transaction::constants::TRANSFER_EVENT_NAME;
@@ -80,6 +88,7 @@ use starknet_types_core::felt::Felt;
 
 use crate::initial_state::{
     create_default_initial_state_data,
+    create_proof_flow_integration_mirrored_initial_state_data,
     get_initial_deploy_account_tx,
     FlowTestState,
     InitialState,
@@ -101,7 +110,7 @@ use crate::utils::{
 /// must be updated.
 pub(crate) const EXPECTED_STRK_FEE_TOKEN_ADDRESS: Expect = expect![
     r#"
-    0x4ff17bf76a1c6cebb82601a43bcab4f9650aea543c44f28e8863f8b624e4b58
+    0x1d9267d6952e9d1fc449d4b2f91b439b65b48365294b9c0731a9faf578e1b14
 "#
 ];
 const SEQUENCER_ADDRESS_FELT: Felt = Felt::from_hex_unchecked(TEST_SEQUENCER_ADDRESS);
@@ -124,6 +133,17 @@ pub(crate) struct TestBuilderConfig {
     pub(crate) use_kzg_da: bool,
     pub(crate) full_output: bool,
     pub(crate) private_keys: Option<Vec<Felt>>,
+    /// When set, replaces [`BlockInfo::block_number`] on the initial state's block context after
+    /// bootstrap. Virtual OS reuses this context for every OS block, so this controls the block
+    /// number embedded in the Cairo PIE (e.g. [`BlockNumber::ZERO`] for proof flow fixtures).
+    pub(crate) virtual_os_block_info_block_number: Option<BlockNumber>,
+    /// When set, replaces [`BlockInfo::block_timestamp`] on the initial state's block context
+    /// after bootstrap (same moment as [`Self::virtual_os_block_info_block_number`]).
+    pub(crate) virtual_os_block_info_block_timestamp: Option<BlockTimestamp>,
+    /// When set, replaces [`BlockInfo::gas_prices`] on the initial state's block context after
+    /// bootstrap. Use this to match the fixed gas prices used by integration test sequencers so
+    /// the computed block hash aligns with the chain.
+    pub(crate) virtual_os_gas_prices: Option<GasPrices>,
 }
 
 pub(crate) struct FlowTestTx {
@@ -448,6 +468,37 @@ pub(crate) struct TestBuilder<S: FlowTestState> {
     per_block_txs: Vec<Vec<FlowTestTx>>,
 }
 
+/// Applies [`TestBuilderConfig`] virtual-OS block overrides to an initial state (block number,
+/// timestamp, gas prices). Used by both the default initial state and proof-flow mirrored genesis.
+fn apply_virtual_os_block_config_to_initial_state<S: FlowTestState>(
+    initial_state_data: &mut InitialStateData<S>,
+    config: &TestBuilderConfig,
+) {
+    if config.virtual_os_block_info_block_number.is_none()
+        && config.virtual_os_block_info_block_timestamp.is_none()
+        && config.virtual_os_gas_prices.is_none()
+    {
+        return;
+    }
+    let initial_state = &mut initial_state_data.initial_state;
+    let mut block_info = initial_state.block_context.block_info().clone();
+    if let Some(block_number) = config.virtual_os_block_info_block_number {
+        block_info.block_number = block_number;
+    }
+    if let Some(block_timestamp) = config.virtual_os_block_info_block_timestamp {
+        block_info.block_timestamp = block_timestamp;
+    }
+    if let Some(ref gas_prices) = config.virtual_os_gas_prices {
+        block_info.gas_prices = gas_prices.clone();
+    }
+    initial_state.block_context = BlockContext::new(
+        block_info,
+        initial_state.block_context.chain_info().clone(),
+        initial_state.block_context.versioned_constants().clone(),
+        initial_state.block_context.bouncer_config.clone(),
+    );
+}
+
 impl<S: FlowTestState> TestBuilder<S> {
     /// Creates a new `TestBuilder` with the provided initial state data.
     pub(crate) fn new_with_initial_state_data(
@@ -488,8 +539,9 @@ impl<S: FlowTestState> TestBuilder<S> {
         config: TestBuilderConfig,
         virtual_os: bool,
     ) -> (Self, [ContractAddress; N]) {
-        let (default_initial_state_data, extra_addresses) =
+        let (mut default_initial_state_data, extra_addresses) =
             create_default_initial_state_data::<S, N>(extra_contracts).await;
+        apply_virtual_os_block_config_to_initial_state(&mut default_initial_state_data, &config);
         (
             Self::new_with_initial_state_data(default_initial_state_data, config, virtual_os),
             extra_addresses,
@@ -840,6 +892,7 @@ impl<S: FlowTestState> TestBuilder<S> {
 
         let use_kzg_da = self.os_hints_config.use_kzg_da;
         let mut current_block_hash = BlockHash::default();
+
         for (block_index, block_txs_with_reason) in self.per_block_txs.into_iter().enumerate() {
             let block_context = if self.virtual_os {
                 // In virtual OS mode, the block context is the same as the base block context.
@@ -880,6 +933,26 @@ impl<S: FlowTestState> TestBuilder<S> {
             let state_diff = final_state.to_state_diff().unwrap().state_maps;
             state = final_state.state;
             state.apply_writes(&state_diff, &final_state.class_hash_to_class.borrow());
+            // Compute ThinStateDiff for state diff commitment before consuming state_diff.
+            let commitment_diff = CommitmentStateDiff::from(state_diff.clone());
+            let executed_thin_state_diff = ThinStateDiff {
+                deployed_contracts: commitment_diff.address_to_class_hash,
+                storage_diffs: commitment_diff.storage_updates,
+                class_hash_to_compiled_class_hash: commitment_diff
+                    .class_hash_to_compiled_class_hash,
+                nonces: commitment_diff.address_to_nonce,
+                deprecated_declared_classes: Vec::new(),
+            };
+            // For block 0, optionally use the genesis thin state diff as an override so the
+            // state_diff_commitment matches the genesis block stored in the integration-test chain.
+            let thin_state_diff = if block_index == 0 {
+                self.initial_state
+                    .genesis_thin_state_diff
+                    .clone()
+                    .unwrap_or(executed_thin_state_diff)
+            } else {
+                executed_thin_state_diff
+            };
             // Commit the state diff.
             let committer_state_diff = state_maps_to_committer_state_diff(state_diff);
             let mut db = FactsDb::new(map_storage);
@@ -911,7 +984,13 @@ impl<S: FlowTestState> TestBuilder<S> {
             let old_block_number_and_hash =
                 maybe_dummy_block_hash_and_number(block_info.block_number);
             let prev_block_hash = current_block_hash;
-            let block_hash_commitments = BlockHeaderCommitments::default();
+            let state_diff_commitment = calculate_state_diff_hash(&thin_state_diff);
+            let block_hash_commitments = BlockHeaderCommitments {
+                state_diff_commitment,
+                ..BlockHeaderCommitments::default()
+            };
+            // The virtual OS uses the initial (pre-block) state root for the block hash, while
+            // the real sequencer OS uses the final (post-block) state root. Match accordingly.
             let block_hash_state_root = if self.virtual_os {
                 base_block_state_roots.global_root()
             } else {
@@ -991,6 +1070,17 @@ impl TestBuilder<DictStateReader> {
     ) -> (Self, [ContractAddress; N]) {
         Self::new_with_default_initial_state(extra_contracts, TestBuilderConfig::default(), true)
             .await
+    }
+
+    /// Virtual OS builder with the same genesis and mirrored block-0 invoke as proof-flow
+    /// integration (deployed default account; virtual OS runs one invoke on block 0).
+    pub(crate) async fn create_proof_flow_virtual_with_config(
+        config: TestBuilderConfig,
+    ) -> (Self, [ContractAddress; 0]) {
+        let mut initial_state_data =
+            create_proof_flow_integration_mirrored_initial_state_data().await;
+        apply_virtual_os_block_config_to_initial_state(&mut initial_state_data, &config);
+        (Self::new_with_initial_state_data(initial_state_data, config, true), [])
     }
 }
 

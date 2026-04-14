@@ -53,13 +53,16 @@ use starknet_api::deprecated_contract_class::ContractClass as DeprecatedContract
 use starknet_api::state::{SierraContractClass, StorageKey, ThinStateDiff};
 use starknet_api::test_utils::{
     CURRENT_BLOCK_TIMESTAMP,
+    DEFAULT_ETH_L1_DATA_GAS_PRICE,
     DEFAULT_ETH_L1_GAS_PRICE,
+    DEFAULT_STRK_L1_DATA_GAS_PRICE,
     DEFAULT_STRK_L1_GAS_PRICE,
     TEST_SEQUENCER_ADDRESS,
     VALID_ACCOUNT_BALANCE,
 };
 use starknet_api::versioned_constants_logic::VersionedConstantsTrait;
 use starknet_api::{contract_address, felt};
+use starknet_os::hints::hint_implementation::deprecated_compiled_class::class_hash::compute_deprecated_class_hash;
 use starknet_types_core::felt::Felt;
 use strum::IntoEnumIterator;
 use tempfile::TempDir;
@@ -271,7 +274,9 @@ impl PresetTestContracts {
         .map(into_contract)
         .collect();
 
-        let erc20_contract = FeatureContract::ERC20(CairoVersion::Cairo0);
+        // Cairo1 ERC20 so fee debits during execution use Sierra gas (virtual OS requires
+        // TrackedResource::SierraGas on all calls; Cairo0 ERC20 would use CairoSteps).
+        let erc20_contract = FeatureContract::ERC20(CairoVersion::Cairo1(RunnableCairo1::Casm));
         let erc20_contract = into_contract(erc20_contract);
 
         Self { default_test_contracts, erc20_contract }
@@ -378,6 +383,14 @@ fn prepare_state_diff(
     state_diff_builder.build()
 }
 
+/// Cairo 0 class hash stored on-chain and expected by the Starknet OS for deprecated classes.
+fn cairo0_class_hash_and_definition(contract: &Contract) -> (ClassHash, DeprecatedContractClass) {
+    assert_matches!(contract.cairo_version(), CairoVersion::Cairo0);
+    let deprecated: DeprecatedContractClass = serde_json::from_str(&contract.raw_class()).unwrap();
+    let class_hash = ClassHash(compute_deprecated_class_hash(&deprecated).unwrap());
+    (class_hash, deprecated)
+}
+
 fn prepare_contract_classes(
     contract_classes_to_retrieve: impl Iterator<Item = Contract>,
 ) -> ContractClassesMap {
@@ -386,10 +399,8 @@ fn prepare_contract_classes(
     for contract in contract_classes_to_retrieve {
         match contract.cairo_version() {
             CairoVersion::Cairo0 => {
-                cairo0_contract_classes.insert(
-                    contract.class_hash(),
-                    serde_json::from_str(&contract.raw_class()).unwrap(),
-                );
+                let (class_hash, deprecated) = cairo0_class_hash_and_definition(&contract);
+                cairo0_contract_classes.insert(class_hash, deprecated);
             }
             // todo(rdr): including both Cairo1 and Native versions for now. Temporal solution to
             // avoid compilation errors when using the "cairo_native" feature
@@ -414,11 +425,15 @@ fn write_state_to_apollo_storage(
     let TestClasses { cairo0_contract_classes, cairo1_contract_classes } = classes;
     let cairo0_contract_classes: Vec<_> =
         cairo0_contract_classes.iter().map(|(hash, contract)| (*hash, contract)).collect();
+    // Use the actual sequencer from the block header so the partial-block-hash matches what the
+    // virtual OS builder computes (which uses BlockInfo::create_for_testing() sequencer). Other
+    // fields use defaults to match the virtual OS builder's BlockHeaderCommitments::default().
     let partial_block_hash = PartialBlockHashComponents {
         block_number,
         l1_gas_price: block_header.block_header_without_hash.l1_gas_price,
         l1_data_gas_price: block_header.block_header_without_hash.l1_data_gas_price,
         l2_gas_price: block_header.block_header_without_hash.l2_gas_price,
+        sequencer: block_header.block_header_without_hash.sequencer,
         header_commitments: BlockHeaderCommitments {
             state_diff_commitment: calculate_state_diff_hash(&state_diff),
             ..Default::default()
@@ -459,8 +474,8 @@ fn test_block_header(block_number: BlockNumber, state_diff_length: usize) -> Blo
                 price_in_fri: DEFAULT_STRK_L1_GAS_PRICE.into(),
             },
             l1_data_gas_price: GasPricePerToken {
-                price_in_wei: DEFAULT_ETH_L1_GAS_PRICE.into(),
-                price_in_fri: DEFAULT_STRK_L1_GAS_PRICE.into(),
+                price_in_wei: DEFAULT_ETH_L1_DATA_GAS_PRICE.into(),
+                price_in_fri: DEFAULT_STRK_L1_DATA_GAS_PRICE.into(),
             },
             l2_gas_price: GasPricePerToken {
                 price_in_wei: VersionedConstants::latest_constants()
@@ -498,7 +513,9 @@ struct ThinStateDiffBuilder<'a> {
 
 impl<'a> ThinStateDiffBuilder<'a> {
     fn new(chain_info: &ChainInfo) -> Self {
-        let erc20 = FeatureContract::ERC20(CairoVersion::Cairo0);
+        // Must match the class used at fee token addresses for ETH/STRK (see
+        // `PresetTestContracts`).
+        let erc20 = FeatureContract::ERC20(CairoVersion::Cairo1(RunnableCairo1::Casm));
         let erc20_class_hash = erc20.get_class_hash();
 
         let deployed_contracts: IndexMap<ContractAddress, ClassHash> = FeeType::iter()
@@ -521,9 +538,9 @@ impl<'a> ThinStateDiffBuilder<'a> {
     fn declare(&mut self, hash_version: &HashVersion) -> &mut Self {
         for contract in self.contracts {
             match contract.cairo_version() {
-                CairoVersion::Cairo0 => {
-                    self.deprecated_declared_classes.push(contract.class_hash())
-                }
+                CairoVersion::Cairo0 => self
+                    .deprecated_declared_classes
+                    .push(cairo0_class_hash_and_definition(contract).0),
                 // todo(rdr): including both Cairo1 and Native versions for now. Temporal solution
                 // to avoid compilation errors when using the "cairo_native" feature
                 _ => {
@@ -539,7 +556,12 @@ impl<'a> ThinStateDiffBuilder<'a> {
 
     fn deploy(&mut self) -> &mut Self {
         for contract in self.contracts {
-            self.deployed_contracts.insert(contract.sender_address, contract.class_hash());
+            let class_hash = match contract.cairo_version() {
+                CairoVersion::Cairo0 => cairo0_class_hash_and_definition(contract).0,
+                // todo(rdr): including both Cairo1 and Native versions for now.
+                _ => contract.class_hash(),
+            };
+            self.deployed_contracts.insert(contract.sender_address, class_hash);
         }
         self
     }

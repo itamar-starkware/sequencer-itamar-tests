@@ -35,6 +35,7 @@ use mempool_test_utils::starknet_api_test_utils::{
 use papyrus_base_layer::ethereum_base_layer_contract::EthereumBaseLayerConfig;
 use papyrus_base_layer::test_utils::anvil_mine_blocks;
 use starknet_api::block::{BlockHash, BlockNumber};
+use starknet_api::contract_address;
 use starknet_api::core::{ChainId, Nonce};
 use starknet_api::execution_resources::GasAmount;
 use starknet_api::rpc_transaction::RpcTransaction;
@@ -69,6 +70,7 @@ use crate::utils::{
     create_integration_test_tx_generator,
     create_mempool_p2p_configs,
     create_node_config,
+    create_proof_flow_virtual_tx_generator,
     create_state_sync_configs,
     send_consensus_txs,
     send_message_to_l2_and_calculate_tx_hash,
@@ -397,7 +399,10 @@ impl IntegrationTestManager {
         custom_paths: Option<CustomPaths>,
         test_unique_id: TestIdentifier,
     ) -> Self {
-        let tx_generator = create_integration_test_tx_generator();
+        let tx_generator = match test_unique_id {
+            TestIdentifier::ProofFlowIntegrationTest => create_proof_flow_virtual_tx_generator(),
+            _ => create_integration_test_tx_generator(),
+        };
 
         let (sequencers_setup, node_indices) = get_sequencer_setup_configs(
             &tx_generator,
@@ -1264,7 +1269,11 @@ async fn get_sequencer_setup_configs(
     }
 
     info!("Creating node configurations.");
-    let chain_info = ChainInfo::create_for_testing();
+    let mut chain_info = ChainInfo::create_for_testing();
+    // Override STRK fee token to match the virtual OS test's chain configuration so that
+    // proof fixtures (whose config_hash embeds this address) remain valid.
+    chain_info.fee_token_addresses.strk_fee_token_address =
+        contract_address!("0x1d9267d6952e9d1fc449d4b2f91b439b65b48365294b9c0731a9faf578e1b14");
     let accounts = tx_generator.accounts();
     let component_configs_len = node_component_configs.len();
 

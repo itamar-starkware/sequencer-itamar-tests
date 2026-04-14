@@ -48,6 +48,8 @@ pub enum TestIdentifier {
     EventsFromOtherContractsTest,
     L1ProviderUnitTests,
     AnvilStartsWithNoContractTest,
+    BlockHashDeterminismTest,
+    ProofFlowIntegrationTest,
 }
 
 #[derive(Debug)]

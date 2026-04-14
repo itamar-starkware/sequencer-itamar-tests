@@ -627,3 +627,47 @@ impl<'a> ThinStateDiffBuilder<'a> {
         }
     }
 }
+
+/// Serialized class blobs for the proof-flow integration genesis (same as [`StorageTestSetup`]).
+pub struct ProofFlowGenesisClasses {
+    pub cairo0_contract_classes: Vec<(ClassHash, DeprecatedContractClass)>,
+    pub cairo1_contract_classes: Vec<(ClassHash, (SierraContractClass, CasmContractClass))>,
+}
+
+/// Same [`ChainInfo`] as proof-flow integration sequencers (STRK fee token matches virtual OS
+/// fixtures).
+pub fn proof_flow_integration_chain_info() -> ChainInfo {
+    let mut chain_info = ChainInfo::create_for_testing();
+    chain_info.fee_token_addresses.strk_fee_token_address =
+        contract_address!("0x1d9267d6952e9d1fc449d4b2f91b439b65b48365294b9c0731a9faf578e1b14");
+    chain_info
+}
+
+/// Returns the same genesis [`ThinStateDiff`] and class blobs as the proof-flow integration
+/// sequencer: default account is **deployed** in genesis (see
+/// [`crate::utils::create_proof_flow_virtual_tx_generator`]) so block 0 can be invoke-only
+/// (matches virtual OS and `generate_cairo_pie`).
+pub fn proof_flow_integration_genesis_data(
+    chain_info: &ChainInfo,
+) -> (ThinStateDiff, ProofFlowGenesisClasses) {
+    let preset_test_contracts = PresetTestContracts::new();
+    let test_defined_accounts =
+        crate::utils::create_proof_flow_virtual_tx_generator().accounts().to_vec();
+    proof_flow_genesis_data_inner(chain_info, test_defined_accounts, preset_test_contracts)
+}
+
+fn proof_flow_genesis_data_inner(
+    chain_info: &ChainInfo,
+    test_defined_accounts: Vec<AccountTransactionGenerator>,
+    preset_test_contracts: PresetTestContracts,
+) -> (ThinStateDiff, ProofFlowGenesisClasses) {
+    let classes = TestClasses::new(&test_defined_accounts, preset_test_contracts.clone());
+    let thin = prepare_state_diff(chain_info, &test_defined_accounts, &preset_test_contracts);
+    (
+        thin,
+        ProofFlowGenesisClasses {
+            cairo0_contract_classes: classes.cairo0_contract_classes,
+            cairo1_contract_classes: classes.cairo1_contract_classes,
+        },
+    )
+}

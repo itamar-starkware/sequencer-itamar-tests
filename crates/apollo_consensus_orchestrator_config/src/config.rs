@@ -383,7 +383,6 @@ impl SerializeConfig for ContextDynamicConfig {
             "Replace the Eth-to-Fri conversion rate with this value.",
             ParamPrivacyInput::Public,
         ));
-
         // Serialize as string format "h1:v1,h2:v2" using the same function as the Serialize impl
         let serialized = serialize_price_per_height(&self.min_l2_gas_price_per_height);
         let (key, value) = ser_param(

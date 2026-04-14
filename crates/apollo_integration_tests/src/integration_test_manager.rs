@@ -380,6 +380,10 @@ pub struct IntegrationTestManager {
     idle_nodes: HashMap<usize, NodeSetup>,
     running_nodes: HashMap<usize, RunningNode>,
     tx_generator: MultiAccountTransactionGenerator,
+    // Nonce each account held at construction time. Subtracted when computing expected accepted-tx
+    // counts so that genesis-deployed accounts (whose nonce starts at 1) don't inflate the
+    // expectation before any test transactions are submitted.
+    initial_account_nonces: HashMap<AccountId, usize>,
     // Ethereum base layer coupled with an Anvil server instance, the server is dropped when the
     // instance is dropped.
     anvil_base_layer: AnvilBaseLayer,
@@ -439,7 +443,21 @@ impl IntegrationTestManager {
         let idle_nodes = create_map(sequencers_setup, |node| node.get_node_index());
         let running_nodes = HashMap::new();
 
-        Self { node_indices, idle_nodes, running_nodes, tx_generator, anvil_base_layer }
+        let initial_account_nonces = tx_generator
+            .accounts()
+            .iter()
+            .enumerate()
+            .map(|(account_id, account)| (account_id, nonce_to_usize(account.get_nonce())))
+            .collect();
+
+        Self {
+            node_indices,
+            idle_nodes,
+            running_nodes,
+            tx_generator,
+            initial_account_nonces,
+            anvil_base_layer,
+        }
     }
 
     pub fn get_idle_nodes(&self) -> &HashMap<usize, NodeSetup> {
@@ -735,7 +753,7 @@ impl IntegrationTestManager {
     ///
     /// The function verifies the initial state, runs the test with the given number of
     /// transactions, waits for execution to complete, and then verifies the final state.
-    async fn test_and_verify(
+    pub async fn test_and_verify(
         &mut self,
         test_scenario: impl TestScenario,
         sender_account: AccountId,
@@ -926,7 +944,10 @@ impl IntegrationTestManager {
         // We use state syncs processed txs metric via its monitoring client to verify that the
         // transactions were accepted.
         let account = self.tx_generator.account_with_id(sender_account);
-        let expected_n_accepted_account_txs = nonce_to_usize(account.get_nonce());
+        let initial_nonce = *self.initial_account_nonces.get(&sender_account).unwrap_or(&0);
+        // Subtract the genesis nonce so that pre-deployed accounts (whose nonce starts at 1)
+        // don't inflate the expected count before any test transactions are submitted.
+        let expected_n_accepted_account_txs = nonce_to_usize(account.get_nonce()) - initial_nonce;
         let expected_n_l1_handler_txs = self.tx_generator.n_l1_txs();
         let expected_n_accepted_txs = expected_n_accepted_account_txs + expected_n_l1_handler_txs;
 
@@ -1196,9 +1217,10 @@ impl IntegrationTestManager {
             "Not all nodes agree on the block hash for block {block_to_check}: {block_hashes:?}"
         );
 
+        let agreed_hash = hash_values[0];
         info!(
             "Block hash verification passed for block {block_to_check}. All {} running nodes \
-             agree on hash.",
+             agree on hash: {agreed_hash:?}",
             block_hashes.len()
         );
     }

@@ -1,5 +1,6 @@
 use apollo_infra_utils::test_utils::TestIdentifier;
 use apollo_integration_tests::utils::{
+    deprecated_class_hash_for_feature_contract_cairo0,
     end_to_end_flow,
     validate_tx_count,
     EndToEndFlowArgs,
@@ -108,17 +109,18 @@ fn generate_invoke_txs_tests_for_deploy_contract(
 ) -> Vec<RpcTransaction> {
     let mut txs = vec![];
     let test_contract = FeatureContract::TestContract(CairoVersion::Cairo0);
+    let test_contract_class_hash = deprecated_class_hash_for_feature_contract_cairo0(test_contract);
     let salt = felt!(34_u64);
     let constructor_calldata_arg1 = felt!(321_u64);
     let constructor_calldata_arg2 = felt!(543_u64);
 
     // deploy_contract - deploy the test contract.
     let deploy_calldata = vec![
-        test_contract.get_class_hash().0, // class hash for test contract
-        salt,                             // salt
-        felt!(2_u64),                     // constructor calldata length
-        constructor_calldata_arg1,        // constructor arg1
-        constructor_calldata_arg2,        // constructor arg2
+        test_contract_class_hash.0, // class hash for test contract
+        salt,                       // salt
+        felt!(2_u64),               // constructor calldata length
+        constructor_calldata_arg1,  // constructor arg1
+        constructor_calldata_arg2,  // constructor arg2
     ];
     let calldata =
         create_calldata(account_tx_generator.sender_address(), "deploy_contract", &deploy_calldata);
@@ -127,7 +129,7 @@ fn generate_invoke_txs_tests_for_deploy_contract(
     // Get the contract address of the newly deployed contract from deploy_contract.
     let newly_deployed_contract_address = calculate_contract_address(
         ContractAddressSalt(salt),
-        test_contract.get_class_hash(),
+        test_contract_class_hash,
         &calldata!(constructor_calldata_arg1, constructor_calldata_arg2),
         account_tx_generator.sender_address(),
     )
@@ -167,14 +169,14 @@ fn generate_invoke_txs_tests_for_deploy_contract(
     // 3. test_deploy_and_call - This function deploys yet another instance of test_contract.cairo
     //    and calls it.
     let deploy_and_call_args = vec![
-        test_contract.get_class_hash().0, // class hash
-        salt,                             // salt
-        felt!(0_u64),                     // deploy_from_zero flag is down.
-        felt!(2_u64),                     // constructor calldata length
-        constructor_calldata_arg1,        // constructor arg1
-        constructor_calldata_arg2,        // constructor arg2
-        felt!(167_u64),                   // key for set_value
-        felt!(160_u64),                   // value for set_value
+        test_contract_class_hash.0, // class hash
+        salt,                       // salt
+        felt!(0_u64),               // deploy_from_zero flag is down.
+        felt!(2_u64),               // constructor calldata length
+        constructor_calldata_arg1,  // constructor arg1
+        constructor_calldata_arg2,  // constructor arg2
+        felt!(167_u64),             // key for set_value
+        felt!(160_u64),             // value for set_value
     ];
     let deploy_and_call_calldata = create_calldata(
         test_contract.get_instance_address(0),

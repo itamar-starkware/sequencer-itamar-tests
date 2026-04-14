@@ -112,12 +112,14 @@ use pretty_assertions::assert_eq;
 use serde::Deserialize;
 use serde_json::{json, to_value};
 use starknet_api::block::BlockNumber;
-use starknet_api::core::{ChainId, ContractAddress};
+use starknet_api::core::{ChainId, ClassHash, ContractAddress};
+use starknet_api::deprecated_contract_class::ContractClass as DeprecatedContractClass;
 use starknet_api::execution_resources::GasAmount;
 use starknet_api::rpc_transaction::RpcTransaction;
 use starknet_api::staking::StakingWeight;
 use starknet_api::transaction::fields::ContractAddressSalt;
 use starknet_api::transaction::{L1HandlerTransaction, TransactionHash, TransactionHasher};
+use starknet_os::hints::hint_implementation::deprecated_compiled_class::class_hash::compute_deprecated_class_hash;
 use starknet_types_core::felt::Felt;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -445,7 +447,7 @@ pub(crate) fn create_consensus_manager_configs_from_network_configs(
             context_config: ContextConfig {
                 static_config: ContextStaticConfig {
                     chain_id: chain_id.clone(),
-                    builder_address: ContractAddress::from(4_u128),
+                    builder_address: ContractAddress::from(4096_u128),
                     ..Default::default()
                 },
                 dynamic_config: ContextDynamicConfig {
@@ -571,6 +573,32 @@ pub fn create_integration_test_tx_generator() -> MultiAccountTransactionGenerato
         FeatureContract::AccountWithoutValidations(CairoVersion::Cairo1(RunnableCairo1::Casm));
     tx_generator.register_undeployed_account(account, ContractAddressSalt(Felt::ZERO));
     tx_generator
+}
+
+/// Same account class as [`create_integration_test_tx_generator`], but registered as already
+/// deployed. Used for virtual OS flows that run a single invoke per block.
+pub fn create_proof_flow_virtual_tx_generator() -> MultiAccountTransactionGenerator {
+    let mut tx_generator: MultiAccountTransactionGenerator =
+        MultiAccountTransactionGenerator::new();
+    let account =
+        FeatureContract::AccountWithoutValidations(CairoVersion::Cairo1(RunnableCairo1::Casm));
+    tx_generator.register_deployed_account(account);
+    tx_generator
+}
+
+/// On-chain deprecated (Cairo 0) class hash for a feature contract.
+///
+/// [`FeatureContract::get_class_hash`] uses a test-only integer id; genesis and the Starknet OS use
+/// the Pedersen hash of the deprecated class definition instead.
+pub fn deprecated_class_hash_for_feature_contract_cairo0(contract: FeatureContract) -> ClassHash {
+    assert_eq!(
+        contract.cairo_version(),
+        CairoVersion::Cairo0,
+        "deprecated_class_hash_for_feature_contract_cairo0 is only for Cairo 0 contracts"
+    );
+    let deprecated: DeprecatedContractClass =
+        serde_json::from_str(&contract.get_raw_class()).unwrap();
+    ClassHash(compute_deprecated_class_hash(&deprecated).unwrap())
 }
 
 /// Creates a multi-account transaction generator for the flow test.

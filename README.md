@@ -27,3 +27,11 @@ Run the full pre-merge checks against changed files:
 python scripts/run_tests.py --command clippy --changes_only --commit_id HEAD
 python scripts/run_tests.py --command integration --changes_only --include_dependencies --commit_id HEAD
 ```
+
+## Formatting
+
+Rustfmt enforces a repository-specific style. Run it before committing:
+
+```bash
+unset CI && scripts/rust_fmt.sh
+```

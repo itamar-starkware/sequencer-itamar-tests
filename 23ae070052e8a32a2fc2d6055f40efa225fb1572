@@ -1,0 +1,44 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "993924c9_914102a0",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 1
+      },
+      "lineNbr": 2,
+      "author": {
+        "id": 1039365
+      },
+      "writtenOn": "2026-04-16T11:13:19Z",
+      "side": 1,
+      "message": "Test 2: web response",
+      "revId": "23ae070052e8a32a2fc2d6055f40efa225fb1572",
+      "serverId": "d5d70762-12d0-45a1-890d-524b12d3f735"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "42d753c8_1f8a1304",
+        "filename": "README.md",
+        "patchSetId": 1
+      },
+      "lineNbr": 7,
+      "author": {
+        "id": 1039365
+      },
+      "writtenOn": "2026-04-16T11:13:19Z",
+      "side": 1,
+      "message": "Inline comment via IDE.",
+      "range": {
+        "startLine": 7,
+        "startChar": 0,
+        "endLine": 7,
+        "endChar": 0
+      },
+      "revId": "23ae070052e8a32a2fc2d6055f40efa225fb1572",
+      "serverId": "d5d70762-12d0-45a1-890d-524b12d3f735"
+    }
+  ]
+}
